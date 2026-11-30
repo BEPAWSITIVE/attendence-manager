@@ -91,6 +91,14 @@ export default function EmployeesTab({
   // Search & Category Filter States
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategoryFilter, setSelectedCategoryFilter] = useState("All");
+  const [selectedOrgFilter, setSelectedOrgFilter] = useState("All Organisations");
+
+  // Organisation only applies to staff: reset it when a non-staff category is chosen
+  useEffect(() => {
+    if (selectedCategoryFilter !== "All" && selectedCategoryFilter !== "Staff") {
+      setSelectedOrgFilter("All Organisations");
+    }
+  }, [selectedCategoryFilter]);
 
   // Dual QR Pass & Bulk ZIP Export States
   const [activePassTab, setActivePassTab] = useState<'identity' | 'attendance'>('identity');
@@ -241,6 +249,30 @@ export default function EmployeesTab({
     setShowForm(true);
   };
 
+  // Organisation filter (admin only, view-only)
+  const ALL_ORGS = "All Organisations";
+  const UNASSIGNED_ORG = "Unassigned";
+  const showOrgFilter = role === 'admin' && (selectedCategoryFilter === "All" || selectedCategoryFilter === "Staff");
+  const activeOrgFilter = showOrgFilter ? selectedOrgFilter : ALL_ORGS;
+  const isStaffCat = (emp: Employee) => {
+    const c = (emp.category || "").trim();
+    return c === "" || c === "Staff";
+  };
+  const matchesOrg = (emp: Employee, choice: string) => {
+    const org = getEmployeeOrganisation(emp).trim().toLowerCase();
+    if (choice === UNASSIGNED_ORG) return org === "";
+    return org === choice.trim().toLowerCase();
+  };
+  const orgCounts: Record<string, number> = {};
+  [...ORGANISATIONS, UNASSIGNED_ORG].forEach(o => {
+    orgCounts[o] = employees.filter(e => isStaffCat(e) && matchesOrg(e, o)).length;
+  });
+  const resetFilters = () => {
+    setSearchQuery("");
+    setSelectedCategoryFilter("All");
+    setSelectedOrgFilter(ALL_ORGS);
+  };
+
   const filteredEmployees = employees.filter(emp => {
     // Hide internal Guard/GuestGuard credential accounts from general staff/visitor registry
     if (emp.category === 'Guard' || emp.category === 'GuestGuard') {
@@ -251,6 +283,13 @@ export default function EmployeesTab({
     if (selectedCategoryFilter !== "All") {
       const empCat = emp.category || "Staff";
       if (empCat.toLowerCase() !== selectedCategoryFilter.toLowerCase()) {
+        return false;
+      }
+    }
+
+    // 1b. Organisation Filter (staff only, exact match)
+    if (activeOrgFilter !== ALL_ORGS) {
+      if (!isStaffCat(emp) || !matchesOrg(emp, activeOrgFilter)) {
         return false;
       }
     }
@@ -1253,41 +1292,6 @@ export default function EmployeesTab({
                     />
                   </div>
                 </div>
-
-                {category === 'Staff' && (
-                  <div className="p-3 bg-blue-50/50 rounded-2xl border border-blue-100">
-                    <div className="flex items-center justify-between mb-1.5">
-                      <span className="text-[11px] font-extrabold text-blue-900 uppercase tracking-wider">
-                        Recommended Departments:
-                      </span>
-                      {department && (
-                        <button
-                          type="button"
-                          onClick={() => setDepartment("")}
-                          className="text-[10px] text-blue-600 hover:text-blue-800 font-bold"
-                        >
-                          Clear
-                        </button>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1 py-0.5">
-                      {RECOMMENDED_DEPARTMENTS.map(dept => (
-                        <button
-                          key={dept}
-                          type="button"
-                          onClick={() => setDepartment(dept)}
-                          className={`text-xs px-2.5 py-1 rounded-lg border transition-all font-medium cursor-pointer ${
-                            department.toLowerCase() === dept.toLowerCase()
-                              ? 'bg-blue-600 text-white border-blue-600 shadow-2xs font-bold'
-                              : 'bg-white hover:bg-blue-100 text-gray-700 border-gray-200'
-                          }`}
-                        >
-                          {dept}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
               
                 {category !== 'Parcel' && (
                   <div className="pt-2">
@@ -1653,17 +1657,47 @@ export default function EmployeesTab({
             </div>
           </div>
 
+          {/* Organisation Filter (admin only, staff categories only) */}
+          {showOrgFilter && (
+            <div className="relative">
+              <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
+                <Building2 size={15} className="text-gray-500" />
+              </div>
+              <select
+                value={selectedOrgFilter}
+                onChange={(e) => setSelectedOrgFilter(e.target.value)}
+                className="appearance-none w-full bg-white text-gray-700 font-bold py-2.5 pl-9 pr-8 rounded-xl border border-gray-200 outline-none focus:ring-2 focus:ring-blue-500 text-xs shadow-xs cursor-pointer truncate"
+                aria-label="Filter by organisation"
+              >
+                <option value={ALL_ORGS}>All Organisations</option>
+                {ORGANISATIONS.map(o => (
+                  <option key={o} value={o}>{o} ({orgCounts[o]})</option>
+                ))}
+                {orgCounts[UNASSIGNED_ORG] > 0 && (
+                  <option value={UNASSIGNED_ORG}>Unassigned ({orgCounts[UNASSIGNED_ORG]})</option>
+                )}
+              </select>
+              <ChevronDown size={14} className="absolute right-3 top-3 text-gray-500 pointer-events-none" />
+            </div>
+          )}
+
           {/* Filter Status Badge / Reset */}
-          {(searchQuery.trim() !== "" || selectedCategoryFilter !== "All") && (
+          {(searchQuery.trim() !== "" || selectedCategoryFilter !== "All" || activeOrgFilter !== ALL_ORGS) && (
             <div className="flex items-center justify-between text-xs px-1 text-gray-500 animate-fade-in flex-wrap gap-1">
               <span>
                 Found <b className="text-gray-800">{filteredEmployees.length}</b> {filteredEmployees.length === 1 ? 'result' : 'results'}
-                {selectedCategoryFilter !== 'All' ? ` in ${selectedCategoryFilter}` : ''}
+                {(() => {
+                  const parts = [
+                    selectedCategoryFilter !== 'All' ? selectedCategoryFilter : '',
+                    activeOrgFilter !== ALL_ORGS ? activeOrgFilter : '',
+                  ].filter(Boolean);
+                  return parts.length ? ` in ${parts.join(' · ')}` : '';
+                })()}
                 {searchQuery ? ` for "${searchQuery}"` : ''}
               </span>
               <button
                 type="button"
-                onClick={() => { setSearchQuery(""); setSelectedCategoryFilter("All"); }}
+                onClick={resetFilters}
                 className="text-blue-600 font-bold hover:underline ml-auto"
               >
                 Reset
@@ -1700,11 +1734,11 @@ export default function EmployeesTab({
           <Search size={26} className="mx-auto text-gray-300 mb-1" />
           <p className="font-bold text-gray-700 text-sm">No matching records found</p>
           <p className="text-xs text-gray-500">
-            No profile matches your search query {searchQuery ? `"${searchQuery}"` : ''} {selectedCategoryFilter !== 'All' ? `in category ${selectedCategoryFilter}` : ''}.
+            No profile matches your search query {searchQuery ? `"${searchQuery}"` : ''} {selectedCategoryFilter !== 'All' ? `in category ${selectedCategoryFilter}` : ''} {activeOrgFilter !== ALL_ORGS ? `in organisation ${activeOrgFilter}` : ''}.
           </p>
           <button
             type="button"
-            onClick={() => { setSearchQuery(""); setSelectedCategoryFilter("All"); }}
+            onClick={resetFilters}
             className="text-xs text-blue-700 bg-blue-50 px-3 py-1.5 rounded-lg font-bold hover:bg-blue-100 transition-colors mt-2"
           >
             Clear Filters
@@ -1900,41 +1934,6 @@ export default function EmployeesTab({
                       />
                     </div>
                   </div>
-
-                  {editCategory === 'Staff' && (
-                    <div className="p-3 bg-blue-50/50 rounded-2xl border border-blue-100">
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className="text-[11px] font-extrabold text-blue-900 uppercase tracking-wider">
-                          Recommended Departments:
-                        </span>
-                        {editDepartment && (
-                          <button
-                            type="button"
-                            onClick={() => setEditDepartment("")}
-                            className="text-[10px] text-blue-600 hover:text-blue-800 font-bold"
-                          >
-                            Clear
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1 py-0.5">
-                        {RECOMMENDED_DEPARTMENTS.map(dept => (
-                          <button
-                            key={dept}
-                            type="button"
-                            onClick={() => setEditDepartment(dept)}
-                            className={`text-xs px-2.5 py-1 rounded-lg border transition-all font-medium cursor-pointer ${
-                              editDepartment.toLowerCase() === dept.toLowerCase()
-                                ? 'bg-blue-600 text-white border-blue-600 shadow-2xs font-bold'
-                                : 'bg-white hover:bg-blue-100 text-gray-700 border-gray-200'
-                            }`}
-                          >
-                            {dept}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
 
                   <div>
                     <label className="block text-xs font-bold text-gray-500 mb-1">Identity ID No. (Aadhar, PAN, etc.)</label>
@@ -2545,14 +2544,7 @@ export default function EmployeesTab({
                 )}
 
                 <h2 className="text-xl font-bold text-gray-800 text-center">{selectedEmployee.name}</h2>
-                <p className="text-gray-500 font-mono text-xs mt-0.5 font-bold">{selectedEmployee.empId} • {selectedEmployee.department}</p>
-
-                {getEmployeeOrganisation(selectedEmployee) && (
-                  <div className="mt-2 inline-flex items-center space-x-1.5 px-3 py-1 bg-amber-50 border border-amber-200/80 rounded-full text-amber-900 text-xs font-semibold">
-                    <Building2 size={13} className="text-amber-700" />
-                    <span>{getEmployeeOrganisation(selectedEmployee)}</span>
-                  </div>
-                )}
+                <p className="text-gray-500 font-mono text-xs mt-0.5 font-bold">{selectedEmployee.empId}</p>
 
                 {isEmployeeExited(selectedEmployee) && (
                   <div className="mt-2 inline-flex items-center space-x-1.5 px-3 py-1 bg-red-50 border border-red-200 rounded-full text-red-800 text-xs font-semibold">

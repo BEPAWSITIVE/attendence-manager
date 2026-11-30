@@ -5,7 +5,7 @@ import { supabase, AttendanceRecord } from "@/lib/supabase";
 import { localdb } from "@/lib/localdb";
 import { formatTimeForDisplay } from "@/lib/timeFormat";
 import { processAutoCheckouts } from "@/lib/autoCheckout";
-import { CalendarDays, Clock, Users, FileBarChart2, ChevronDown , Search, X, MapPin, Navigation } from "lucide-react";
+import { CalendarDays, Clock, Users, FileBarChart2, ChevronDown , Search, X, MapPin, Navigation, Download } from "lucide-react";
 
 export default function ReportsTab() {
   const [mounted, setMounted] = useState(false);
@@ -40,6 +40,32 @@ export default function ReportsTab() {
     return {};
   });
   const [selectedReport, setSelectedReport] = useState<any>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+
+  async function handleExcelDownload() {
+    if (exporting) return;
+    setExportError("");
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setExportError("Internet is needed to download Excel");
+      return;
+    }
+    setExporting(true);
+    try {
+      const { downloadMonthlyStaffExcel } = await import("@/lib/excelExport");
+      await downloadMonthlyStaffExcel(selectedMonth);
+    } catch (err: any) {
+      console.error("Excel export failed:", err);
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine;
+      setExportError(
+        offline
+          ? "Internet is needed to download Excel"
+          : `Could not prepare the Excel file${err?.message ? `: ${err.message}` : ""}. Please try again.`
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
 
   useEffect(() => {
     setMounted(true);
@@ -286,24 +312,43 @@ export default function ReportsTab() {
 
   return (
     <div className="p-4 pb-20 max-w-md mx-auto space-y-4">
-      <div className="flex items-center justify-between mb-2">
-        <h2 className="text-2xl font-bold text-gray-800 flex items-center">
-          <FileBarChart2 size={24} className="mr-2 text-blue-600" /> Reports
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <h2 className="text-xl sm:text-2xl font-bold text-gray-800 flex items-center shrink-0">
+          <FileBarChart2 size={24} className="mr-2 text-blue-600 hidden sm:inline-block" /> Reports
         </h2>
-        
-        <div className="relative">
-          <select 
+
+        <button
+          type="button"
+          onClick={handleExcelDownload}
+          disabled={exporting}
+          className="shrink-0 inline-flex items-center gap-1 whitespace-nowrap bg-emerald-50 text-emerald-700 font-bold text-xs sm:text-sm py-2 px-2.5 sm:px-3 rounded-xl border border-emerald-100 hover:bg-emerald-100 disabled:opacity-60 disabled:cursor-not-allowed"
+          aria-label="Download Excel for selected month"
+        >
+          {exporting ? (
+            "Preparing…"
+          ) : (
+            <>
+              <Download size={14} /> Excel
+            </>
+          )}
+        </button>
+
+        <div className="relative shrink-0">
+          <select
             value={selectedMonth}
             onChange={(e) => setSelectedMonth(e.target.value)}
-            className="appearance-none bg-blue-50 text-blue-700 font-bold py-2 pl-3 pr-8 rounded-xl border border-blue-100 outline-none focus:ring-2 focus:ring-blue-500 text-sm cursor-pointer"
+            className="appearance-none bg-blue-50 text-blue-700 font-bold py-2 pl-2.5 sm:pl-3 pr-7 sm:pr-8 rounded-xl border border-blue-100 outline-none focus:ring-2 focus:ring-blue-500 text-xs sm:text-sm cursor-pointer"
           >
             {availableMonths.map(m => (
               <option key={m} value={m}>{formatMonthName(m)}</option>
             ))}
           </select>
-          <ChevronDown size={14} className="absolute right-3 top-3 text-blue-500 pointer-events-none" />
+          <ChevronDown size={14} className="absolute right-2.5 sm:right-3 top-2.5 sm:top-3 text-blue-500 pointer-events-none" />
         </div>
       </div>
+      {exportError && (
+        <p className="-mt-1 mb-2 text-xs font-semibold text-red-600" role="alert">{exportError}</p>
+      )}
 
       <div className="flex items-center space-x-2 mb-4">
         <div className="relative flex-grow">

@@ -1,5 +1,4 @@
 import { Employee } from './supabase';
-import { getEmployeeOrganisation } from './organisation';
 import JSZip from 'jszip';
 import QRCode from 'qrcode';
 
@@ -164,7 +163,7 @@ export function generateCardCanvas(
   ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
   ctx.font = 'bold 18px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('PEEPAL FARM / BE PAWSITIVE', canvas.width / 2, 45);
+  ctx.fillText('PEEPAL FARM', canvas.width / 2, 45);
 
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 36px sans-serif';
@@ -180,44 +179,41 @@ export function generateCardCanvas(
   ctx.shadowColor = 'transparent';
 
   // 4. Verification Tag / QR Description Pill
-  ctx.fillStyle = isIdentity ? '#ecfdf5' : '#eff6ff';
-  ctx.roundRect(100, 180, 400, 36, 18);
-  ctx.fill();
-
-  ctx.fillStyle = isIdentity ? '#047857' : '#1d4ed8';
-  ctx.font = 'bold 14px sans-serif';
-  ctx.textAlign = 'center';
   const tagText = isIdentity 
-    ? 'SCAN WITH ANY PHONE CAMERA TO VERIFY' 
+    ? '' 
     : 'GATE ATTENDANCE SCAN QR';
-  ctx.fillText(tagText, canvas.width / 2, 203);
+
+  if (tagText) {
+    ctx.fillStyle = '#eff6ff';
+    ctx.roundRect(100, 180, 400, 36, 18);
+    ctx.fill();
+
+    ctx.fillStyle = '#1d4ed8';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(tagText, canvas.width / 2, 203);
+  }
 
   // 5. Draw QR Code
-  ctx.drawImage(qrCanvas, (canvas.width - 240) / 2, 230, 240, 240);
+  ctx.drawImage(qrCanvas, (canvas.width - 240) / 2, 220, 240, 240);
 
   // 6. Profile Details
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 34px sans-serif';
   ctx.fillText(emp.name.toUpperCase(), canvas.width / 2, 515);
 
-  ctx.fillStyle = '#64748b';
-  ctx.font = 'bold 20px sans-serif';
-  const org = getEmployeeOrganisation(emp);
-  const deptAndOrg = [emp.department || 'GENERAL', org].filter(Boolean).join(' • ');
-  ctx.fillText(deptAndOrg.toUpperCase(), canvas.width / 2, 550);
-
   // 7. Divider Line
   ctx.strokeStyle = '#e2e8f0';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(90, 580);
-  ctx.lineTo(510, 580);
+  ctx.moveTo(90, 560);
+  ctx.lineTo(510, 560);
   ctx.stroke();
 
   // 8. ID & Meta Badges
   ctx.fillStyle = '#0f172a';
   ctx.font = 'bold 26px monospace';
-  ctx.fillText(`ID: ${emp.empId}`, canvas.width / 2, 625);
+  ctx.fillText(`ID: ${emp.empId}`, canvas.width / 2, 610);
 
   let subDetail = '';
   if (emp.category === 'Vehicle' && emp.vehicle_plate) {
@@ -231,16 +227,18 @@ export function generateCardCanvas(
   if (subDetail) {
     ctx.fillStyle = '#475569';
     ctx.font = 'bold 20px monospace';
-    ctx.fillText(subDetail, canvas.width / 2, 665);
+    ctx.fillText(subDetail, canvas.width / 2, 650);
   }
 
   // 9. Card Footer Notice
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '13px sans-serif';
   const footerNotice = isIdentity
-    ? 'Official digital credential authentication powered by Attendance Manager'
+    ? ''
     : 'Authorized gate pass for facility access and timekeeping logging';
-  ctx.fillText(footerNotice, canvas.width / 2, 765);
+  if (footerNotice) {
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '13px sans-serif';
+    ctx.fillText(footerNotice, canvas.width / 2, 765);
+  }
 
   return canvas;
 }
