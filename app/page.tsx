@@ -16,6 +16,7 @@ import { Package } from 'lucide-react';
 import Image from 'next/image';
 import { supabase } from "@/lib/supabase";
 import { initGlobalLogger } from "@/lib/logger";
+import { computeTodayStaffStatus } from "@/lib/todayStatus";
 
 export default function Home() {
   const [role, setRole] = useState<"admin" | "guard">(() => {
@@ -70,9 +71,9 @@ export default function Home() {
       try {
         const raw = localStorage.getItem('cached_logs');
         if (raw) {
-          const todayStr = new Date().toISOString().split('T')[0];
+          // Same Staff present count as the guard's Today screen
           const logs = JSON.parse(raw);
-          return logs.filter((l: any) => l.date === todayStr).length;
+          return computeTodayStaffStatus(Array.isArray(logs) ? logs : [], []).present.length;
         }
       } catch(e) {}
     }

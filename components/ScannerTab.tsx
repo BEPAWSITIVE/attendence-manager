@@ -10,6 +10,45 @@ import { formatTimeForSave, formatTimeForDisplay } from "@/lib/timeFormat";
 import { extractEmpIdFromScan } from "@/lib/qrUtils";
 import { processAutoCheckouts } from "@/lib/autoCheckout";
 import { getEmployeeExitDate, isEmployeeExited } from "@/lib/exitStatus";
+import { computeTodayStaffStatus, filterTodayRecords, getIndiaDayRange } from "@/lib/todayStatus";
+
+type StaffBoxFilter = 'present' | 'inside' | 'goneOut';
+
+const STAFF_BOXES: {
+  key: StaffBoxFilter;
+  label: string;
+  activeClass: string;
+  idleClass: string;
+  numberClass: string;
+}[] = [
+  {
+    key: 'present',
+    label: 'Staff present',
+    activeClass: 'bg-blue-600 text-white border-blue-600 shadow-xs font-bold',
+    idleClass: 'bg-white text-blue-800 border-gray-200 hover:bg-blue-50',
+    numberClass: 'text-blue-600',
+  },
+  {
+    key: 'inside',
+    label: 'Staff inside',
+    activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs font-bold',
+    idleClass: 'bg-white text-emerald-800 border-gray-200 hover:bg-emerald-50',
+    numberClass: 'text-emerald-600',
+  },
+  {
+    key: 'goneOut',
+    label: 'Staff gone out',
+    activeClass: 'bg-gray-700 text-white border-gray-700 shadow-xs font-bold',
+    idleClass: 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100',
+    numberClass: 'text-gray-700',
+  },
+];
+
+/** Tell the header "Today (N)" button the Staff present count. */
+function dispatchTodayStaffCount(list: AttendanceRecord[]) {
+  const count = computeTodayStaffStatus(list, getCachedEmployees()).present.length;
+  window.dispatchEvent(new CustomEvent('ams_today_count_changed', { detail: { count } }));
+}
 
 const getCachedProfile = (id: string): Employee | null => {
   return getCachedEmployeeById(id);
@@ -496,7 +535,7 @@ export default function ScannerTab() {
   const [showTodayModal, setShowTodayModal] = useState(false);
   const [todayRecords, setTodayRecords] = useState<AttendanceRecord[]>([]);
   const todayRecordsRef = useRef<AttendanceRecord[]>([]);
-  const [todayFilter, setTodayFilter] = useState<'all' | 'in' | 'out'>('all');
+  const [staffFilter, setStaffFilter] = useState<StaffBoxFilter | null>(null);
   const [todaySearch, setTodaySearch] = useState("");
   const [isLoadingToday, setIsLoadingToday] = useState(false);
 
@@ -519,13 +558,13 @@ export default function ScannerTab() {
   const [showInTimeEditorInOutMode, setShowInTimeEditorInOutMode] = useState(false);
 
   const updateTodayRecord = (record: AttendanceRecord) => {
-    const todayStr = new Date().toISOString().split('T')[0];
-    const list = todayRecordsRef.current.filter(r => r.date === todayStr && r.recordId !== record.recordId);
-    if (record.date === todayStr) list.push(record);
+    const range = getIndiaDayRange();
+    const list = filterTodayRecords(todayRecordsRef.current, range).filter(r => r.recordId !== record.recordId);
+    if (filterTodayRecords([record], range).length > 0) list.push(record);
     list.sort((a, b) => (b.inTimestamp || 0) - (a.inTimestamp || 0));
     todayRecordsRef.current = list;
     setTodayRecords(list);
-    window.dispatchEvent(new CustomEvent('ams_today_count_changed', { detail: { count: list.length } }));
+    dispatchTodayStaffCount(list);
   };
 
   const updateOfflineState = () => {
@@ -540,7 +579,7 @@ export default function ScannerTab() {
       await processAutoCheckouts();
     } catch (e) {}
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const range = getIndiaDayRange();
     let list: AttendanceRecord[] = [];
 
     if (navigator.onLine) {
@@ -548,7 +587,8 @@ export default function ScannerTab() {
         const { data, error } = await supabase
           .from('attendance')
           .select('*')
-          .eq('date', todayStr)
+          .gte('inTimestamp', range.start)
+          .lt('inTimestamp', range.end)
           .order('inTimestamp', { ascending: false });
         if (!error && data) list = data;
 
@@ -562,7 +602,7 @@ export default function ScannerTab() {
       const raw = localStorage.getItem('cached_logs');
       if (raw) {
         const allLogs: AttendanceRecord[] = JSON.parse(raw);
-        const cachedToday = allLogs.filter(r => r.date === todayStr);
+        const cachedToday = filterTodayRecords(allLogs, range);
         const map = new Map<string, AttendanceRecord>();
         for (const r of cachedToday) map.set(r.recordId, r);
         for (const r of list) map.set(r.recordId, r);
@@ -572,7 +612,8 @@ export default function ScannerTab() {
 
     // Merge with offline syncQueue
     try {
-      const queue = await localdb.syncQueue.where({ date: todayStr }).toArray();
+      // inTimestamp is not indexed in Dexie, so filter in memory (queue is small)
+      const queue = filterTodayRecords(await localdb.syncQueue.toArray(), range);
       const map = new Map<string, AttendanceRecord>();
       for (const r of list) map.set(r.recordId, r);
       for (const r of queue) map.set(r.recordId, r);
@@ -584,7 +625,7 @@ export default function ScannerTab() {
     setTodayRecords(list);
     setIsLoadingToday(false);
 
-    window.dispatchEvent(new CustomEvent('ams_today_count_changed', { detail: { count: list.length } }));
+    dispatchTodayStaffCount(list);
     return list;
   };
 
@@ -1884,9 +1925,13 @@ export default function ScannerTab() {
 
       {/* Today Attendance Popup Modal for Guards */}
       {showTodayModal && (() => {
-        const filteredToday = todayRecords.filter(r => {
-          if (todayFilter === 'in' && r.status !== 'IN') return false;
-          if (todayFilter === 'out' && r.status !== 'OUT') return false;
+        const staffStatus = computeTodayStaffStatus(todayRecords, getCachedEmployees());
+        const activeStaffBox = STAFF_BOXES.find(b => b.key === staffFilter) || null;
+        // Default: all of today's entries. With a box selected: each of those staff once (their latest record).
+        const baseToday: AttendanceRecord[] = staffFilter
+          ? staffStatus[staffFilter].map(p => p.latestRecord).filter((r): r is AttendanceRecord => !!r)
+          : todayRecords;
+        const filteredToday = baseToday.filter(r => {
           if (todaySearch.trim()) {
             const q = todaySearch.toLowerCase().trim();
             const nameMatch = (r.empName || '').toLowerCase().includes(q);
@@ -1925,45 +1970,29 @@ export default function ScannerTab() {
               </div>
 
               {/* Quick Summary Counts */}
-              <div className="grid grid-cols-3 gap-2 p-3 bg-gray-50/80 border-b border-gray-100 text-center">
-                <button 
-                  type="button"
-                  onClick={() => setTodayFilter('all')}
-                  className={`p-2 rounded-xl border transition-all ${
-                    todayFilter === 'all' 
-                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs font-bold' 
-                      : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100'
-                  }`}
-                >
-                  <p className="text-[10px] opacity-80 uppercase tracking-wider font-semibold">Total Scans</p>
-                  <p className="text-base font-extrabold mt-0.5">{todayRecords.length}</p>
-                </button>
-
-                <button 
-                  type="button"
-                  onClick={() => setTodayFilter('in')}
-                  className={`p-2 rounded-xl border transition-all ${
-                    todayFilter === 'in' 
-                      ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs font-bold' 
-                      : 'bg-white text-emerald-800 border-gray-200 hover:bg-emerald-50'
-                  }`}
-                >
-                  <p className="text-[10px] opacity-80 uppercase tracking-wider font-semibold">Currently IN</p>
-                  <p className="text-base font-extrabold mt-0.5 text-emerald-600">{todayRecords.filter(r => r.status === 'IN').length}</p>
-                </button>
-
-                <button 
-                  type="button"
-                  onClick={() => setTodayFilter('out')}
-                  className={`p-2 rounded-xl border transition-all ${
-                    todayFilter === 'out' 
-                      ? 'bg-gray-700 text-white border-gray-700 shadow-xs font-bold' 
-                      : 'bg-white text-gray-700 border-gray-200 hover:bg-gray-100'
-                  }`}
-                >
-                  <p className="text-[10px] opacity-80 uppercase tracking-wider font-semibold">Checked OUT</p>
-                  <p className="text-base font-extrabold mt-0.5">{todayRecords.filter(r => r.status === 'OUT').length}</p>
-                </button>
+              <div className="p-3 bg-gray-50/80 border-b border-gray-100">
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  {STAFF_BOXES.map(box => {
+                    const active = staffFilter === box.key;
+                    return (
+                      <button
+                        key={box.key}
+                        type="button"
+                        onClick={() => setStaffFilter(prev => (prev === box.key ? null : box.key))}
+                        aria-pressed={active}
+                        className={`p-2 rounded-xl border transition-all ${active ? box.activeClass : box.idleClass}`}
+                      >
+                        <p className="text-[10px] opacity-80 uppercase tracking-wider font-semibold">{box.label}</p>
+                        <p className={`text-base font-extrabold mt-0.5 ${active ? 'text-white' : box.numberClass}`}>
+                          {staffStatus[box.key].length}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-gray-400 font-medium text-center mt-2">
+                  Tap a box to show only those staff · tap again to show all
+                </p>
               </div>
 
               {/* Search Filter */}
@@ -1989,6 +2018,24 @@ export default function ScannerTab() {
                 </div>
               </div>
 
+              {/* List mode line */}
+              <div className="px-3 pt-2 flex items-center justify-between gap-2 min-h-[32px]">
+                <span className="text-[11px] font-semibold text-gray-500 truncate">
+                  {activeStaffBox
+                    ? `Showing: ${activeStaffBox.label} · ${filteredToday.length}`
+                    : `Showing all entries · ${filteredToday.length}`}
+                </span>
+                {activeStaffBox && (
+                  <button
+                    type="button"
+                    onClick={() => setStaffFilter(null)}
+                    className="shrink-0 text-[11px] font-bold text-blue-600 hover:text-blue-800 px-2 py-1 rounded-lg hover:bg-blue-50"
+                  >
+                    Show all ✕
+                  </button>
+                )}
+              </div>
+
               {/* Records List */}
               <div className="flex-1 overflow-y-auto p-3 space-y-2">
                 {isLoadingToday ? (
@@ -2001,9 +2048,11 @@ export default function ScannerTab() {
                     <ClipboardList size={30} className="mx-auto text-gray-300 mb-1" />
                     <p className="font-bold text-gray-700 text-xs">No records found</p>
                     <p className="text-[11px] text-gray-400">
-                      {todayRecords.length === 0 
-                        ? "No attendance scans recorded yet today." 
-                        : "No records match your search or filter."}
+                      {todayRecords.length === 0
+                        ? "No attendance scans recorded yet today."
+                        : activeStaffBox && baseToday.length === 0
+                          ? `No ${activeStaffBox.label.toLowerCase()} right now.`
+                          : "No records match your search or filter."}
                     </p>
                   </div>
                 ) : (
