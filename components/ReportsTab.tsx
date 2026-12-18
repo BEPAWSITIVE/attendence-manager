@@ -5,7 +5,73 @@ import { supabase, AttendanceRecord } from "@/lib/supabase";
 import { localdb } from "@/lib/localdb";
 import { formatTimeForDisplay } from "@/lib/timeFormat";
 import { processAutoCheckouts } from "@/lib/autoCheckout";
+import { getEmployeeOrganisation } from "@/lib/organisation";
+import {
+  computeTodayStaffStatus,
+  filterTodayRecords,
+  formatIndiaShortDate,
+  getIndiaDayRange,
+  TodayStaffGroup,
+  TodayStaffPerson,
+} from "@/lib/todayStatus";
 import { CalendarDays, Clock, Users, FileBarChart2, ChevronDown , Search, X, MapPin, Navigation, Download } from "lucide-react";
+
+const TODAY_GROUPS: {
+  key: TodayStaffGroup;
+  tile: string;
+  pill: string;
+  title: string;
+  subtitle: string;
+  empty: string;
+  titleClass: string;
+  pillActiveClass: string;
+  avatarClass: string;
+}[] = [
+  {
+    key: 'present',
+    tile: 'Present',
+    pill: 'Present',
+    title: 'Present today',
+    subtitle: 'Staff who scanned in today',
+    empty: 'No staff have scanned in yet today.',
+    titleClass: 'text-blue-700',
+    pillActiveClass: 'bg-blue-600 text-white border-blue-600',
+    avatarClass: 'bg-blue-100 text-blue-700',
+  },
+  {
+    key: 'inside',
+    tile: 'Inside',
+    pill: 'Inside',
+    title: 'Inside now',
+    subtitle: 'Staff whose last scan today is IN',
+    empty: 'Nobody is inside right now.',
+    titleClass: 'text-emerald-700',
+    pillActiveClass: 'bg-emerald-600 text-white border-emerald-600',
+    avatarClass: 'bg-emerald-100 text-emerald-700',
+  },
+  {
+    key: 'goneOut',
+    tile: 'Gone out',
+    pill: 'Out',
+    title: 'Gone out',
+    subtitle: 'Staff whose last scan today is OUT',
+    empty: 'Nobody has gone out yet today.',
+    titleClass: 'text-gray-700',
+    pillActiveClass: 'bg-gray-700 text-white border-gray-700',
+    avatarClass: 'bg-gray-200 text-gray-700',
+  },
+  {
+    key: 'notCame',
+    tile: 'Not came',
+    pill: 'Not came',
+    title: 'Not came yet',
+    subtitle: 'Active staff with no scan today',
+    empty: 'All active staff have scanned in today.',
+    titleClass: 'text-orange-600',
+    pillActiveClass: 'bg-orange-500 text-white border-orange-500',
+    avatarClass: 'bg-orange-100 text-orange-700',
+  },
+];
 
 export default function ReportsTab() {
   const [mounted, setMounted] = useState(false);
@@ -40,6 +106,17 @@ export default function ReportsTab() {
     return {};
   });
   const [selectedReport, setSelectedReport] = useState<any>(null);
+  // Today's records (India day, by inTimestamp) for the "Today" box — independent of month/category/search
+  const [todayRecords, setTodayRecords] = useState<AttendanceRecord[]>(() => {
+    if (typeof window !== 'undefined') {
+      const cached = localStorage.getItem('cached_logs');
+      if (cached) {
+        try { return filterTodayRecords(JSON.parse(cached)); } catch (e) {}
+      }
+    }
+    return [];
+  });
+  const [todaySheet, setTodaySheet] = useState<TodayStaffGroup | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState("");
 
@@ -142,6 +219,8 @@ export default function ReportsTab() {
       allLogs.sort((a, b) => (b.inTimestamp || 0) - (a.inTimestamp || 0));
       setLogs([...allLogs]);
     }
+    const todayRange = getIndiaDayRange();
+    setTodayRecords(filterTodayRecords(allLogs, todayRange));
     if (allEmps.length > 0) {
       const eMap: Record<string, any> = {};
       allEmps.forEach((e: any) => { if (e?.empId) eMap[e.empId] = e; });
@@ -155,10 +234,31 @@ export default function ReportsTab() {
       } catch (e) {}
 
       try {
-        const [empsRes, attRes] = await Promise.all([
+        const [empsRes, attRes, todayRes] = await Promise.all([
           supabase.from('employees').select('*'),
-          supabase.from('attendance').select('*').order('inTimestamp', { ascending: false })
+          supabase.from('attendance').select('*').order('inTimestamp', { ascending: false }),
+          supabase
+            .from('attendance')
+            .select('*')
+            .gte('inTimestamp', todayRange.start)
+            .lt('inTimestamp', todayRange.end)
+            .order('inTimestamp', { ascending: false })
         ]);
+
+        if (!todayRes.error && todayRes.data) {
+          let freshToday = todayRes.data as AttendanceRecord[];
+          try {
+            const queuedLogs = await localdb.syncQueue.toArray();
+            if (queuedLogs && queuedLogs.length > 0) {
+              const logMap = new Map<string, AttendanceRecord>();
+              freshToday.forEach(l => logMap.set(l.recordId, l));
+              filterTodayRecords(queuedLogs as AttendanceRecord[], todayRange)
+                .forEach(q => logMap.set(q.recordId, q));
+              freshToday = Array.from(logMap.values());
+            }
+          } catch (e) {}
+          setTodayRecords(freshToday);
+        }
 
         if (!empsRes.error && empsRes.data && empsRes.data.length > 0) {
           allEmps = empsRes.data;
@@ -304,6 +404,23 @@ export default function ReportsTab() {
   })
   .sort((a: any, b: any) => b.totalHours - a.totalHours);
 
+  const todayStatus = computeTodayStaffStatus(todayRecords, Object.values(employeesMap));
+  const todayDateLabel = formatIndiaShortDate();
+  // The staff-only "Today" box is shown only for All Categories or Staff
+  const showTodayBox = selectedCategory === 'All' || selectedCategory === 'Staff';
+  const openTodayGroup = showTodayBox ? (TODAY_GROUPS.find(g => g.key === todaySheet) || null) : null;
+
+  useEffect(() => {
+    if (!showTodayBox) setTodaySheet(null);
+  }, [showTodayBox]);
+
+  useEffect(() => {
+    if (!todaySheet) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setTodaySheet(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [todaySheet]);
+
   const formatMonthName = (yyyy_mm: string) => {
     const [y, m] = yyyy_mm.split('-');
     const d = new Date(parseInt(y), parseInt(m) - 1, 1);
@@ -384,16 +501,40 @@ export default function ReportsTab() {
       ) : (
         <div className="space-y-4">
           
-          <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-5 rounded-2xl shadow-md text-white flex justify-between items-center">
-            <div>
-              <h3 className="text-sm font-medium opacity-80 mb-1">Active Personnel</h3>
-              <div className="text-4xl font-extrabold">{statsList.length}</div>
+          {showTodayBox && (
+          <div className="bg-gradient-to-br from-blue-600 to-indigo-700 p-4 rounded-2xl shadow-md text-white">
+            <div className="flex items-baseline justify-between gap-2 mb-3">
+              <div className="min-w-0 truncate">
+                <span className="text-base font-extrabold">Today</span>
+                <span className="ml-2 text-xs font-medium text-blue-200">{todayDateLabel} · Staff</span>
+              </div>
+              <span className="shrink-0 text-[10px] font-medium text-blue-200">Tap a number ›</span>
             </div>
-            <div className="text-right">
-              <h3 className="text-xs font-medium opacity-80 mb-1">In {formatMonthName(selectedMonth)}</h3>
-              <div className="text-sm font-bold opacity-90">{daysInMonth} Total Days</div>
+            <div className="grid grid-cols-4 gap-2">
+              {TODAY_GROUPS.map(g => {
+                const isNotCame = g.key === 'notCame';
+                return (
+                  <button
+                    key={g.key}
+                    type="button"
+                    onClick={() => setTodaySheet(g.key)}
+                    className={`min-h-[52px] rounded-xl px-1 py-2 flex flex-col items-center justify-center active:scale-95 transition-all ${
+                      isNotCame ? 'bg-white shadow-sm hover:bg-orange-50' : 'bg-white/15 hover:bg-white/25'
+                    }`}
+                    aria-label={`${g.tile}: ${todayStatus[g.key].length}. Show list`}
+                  >
+                    <span className={`text-xl font-extrabold leading-none ${isNotCame ? 'text-orange-600' : 'text-white'}`}>
+                      {todayStatus[g.key].length}
+                    </span>
+                    <span className={`mt-1 text-[10px] font-semibold leading-tight whitespace-nowrap ${isNotCame ? 'text-orange-600' : 'text-blue-100'}`}>
+                      {g.tile}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
+          )}
 
           <h3 className="font-bold text-gray-700 mt-6 mb-2">Individual Records</h3>
           
@@ -437,6 +578,113 @@ export default function ReportsTab() {
             </div>
           )}
         </div>
+      )}
+
+      {/* Today bottom sheet */}
+      {openTodayGroup && mounted && createPortal(
+        <div
+          className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[100] flex items-end justify-center animate-fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setTodaySheet(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${openTodayGroup.title} list`}
+            className="bg-white w-full max-w-md rounded-t-3xl shadow-2xl flex flex-col max-h-[85vh] animate-sheet-up pb-safe"
+          >
+            <div className="pt-2.5 flex justify-center shrink-0">
+              <div className="w-10 h-1.5 rounded-full bg-gray-300" />
+            </div>
+
+            <div className="px-4 pt-2 pb-3 border-b border-gray-100 shrink-0">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h3 className={`font-extrabold text-lg leading-tight ${openTodayGroup.titleClass}`}>
+                    {openTodayGroup.title} · {todayStatus[openTodayGroup.key].length}
+                  </h3>
+                  <p className="text-xs text-gray-500 font-medium mt-0.5">
+                    {todayDateLabel} · {openTodayGroup.subtitle}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTodaySheet(null)}
+                  className="w-10 h-10 bg-gray-100 text-gray-600 hover:text-black rounded-full flex items-center justify-center active:scale-90 transition-all shrink-0"
+                  aria-label="Close list"
+                >
+                  <X size={20} className="stroke-[2.5]" />
+                </button>
+              </div>
+
+              <div className="flex gap-1.5 mt-3 overflow-x-auto -mx-1 px-1 pb-0.5">
+                {TODAY_GROUPS.map(g => {
+                  const active = g.key === openTodayGroup.key;
+                  return (
+                    <button
+                      key={g.key}
+                      type="button"
+                      onClick={() => setTodaySheet(g.key)}
+                      aria-pressed={active}
+                      className={`shrink-0 min-h-[36px] px-3 rounded-full border text-xs font-bold whitespace-nowrap transition-colors ${
+                        active ? g.pillActiveClass : 'bg-white text-gray-600 border-gray-200 hover:bg-gray-50'
+                      }`}
+                    >
+                      {g.pill} {todayStatus[g.key].length}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {todayStatus[openTodayGroup.key].length === 0 ? (
+                <div className="py-10 text-center text-sm text-gray-400 font-medium">
+                  {openTodayGroup.empty}
+                </div>
+              ) : (
+                todayStatus[openTodayGroup.key].map((p: TodayStaffPerson) => {
+                  const isNotCame = openTodayGroup.key === 'notCame';
+                  const org = isNotCame ? getEmployeeOrganisation(p.employee) : '';
+                  return (
+                    <div key={p.empId} className="bg-white border border-gray-100 rounded-xl p-3 flex items-center gap-3 shadow-sm">
+                      <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm shrink-0 ${openTodayGroup.avatarClass}`}>
+                        {p.name?.charAt(0)?.toUpperCase() || '?'}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-gray-800 text-sm leading-tight truncate">{p.name}</p>
+                        <p className="text-[11px] text-gray-500 mt-0.5 truncate">
+                          <span className="font-mono">{p.empId}</span>
+                          {isNotCame && org && <> · {org}</>}
+                          {isNotCame && p.department && <> · {p.department}</>}
+                        </p>
+                      </div>
+                      {isNotCame ? (
+                        <span className="shrink-0 text-[10px] font-bold text-orange-700 bg-orange-50 border border-orange-200 px-2 py-0.5 rounded-full">
+                          No scan
+                        </span>
+                      ) : (
+                        <div className="shrink-0 text-right text-[11px] font-medium text-gray-500 leading-snug">
+                          <p>IN <span className="font-bold text-emerald-700">{p.inTime}</span></p>
+                          <p>
+                            OUT{' '}
+                            {p.outTime ? (
+                              <span className="font-bold text-gray-800">{p.outTime}</span>
+                            ) : (
+                              <span className="font-bold text-emerald-600">Inside</span>
+                            )}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       {/* Detail Modal */}
