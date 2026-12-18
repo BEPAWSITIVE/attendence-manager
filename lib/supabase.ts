@@ -20,6 +20,7 @@ export interface Employee {
   organisation?: string;
   organization?: string;
   exit_date?: string | null;
+  shift?: string | null;
 }
 
 export interface AttendanceRecord {

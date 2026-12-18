@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint"
+    "lint": "next lint",
+    "check:shifts": "node --experimental-strip-types --no-warnings lib/shifts.check.mts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.42.0",

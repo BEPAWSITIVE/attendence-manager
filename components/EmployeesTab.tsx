@@ -41,6 +41,7 @@ import { getDefaultCheckoutTime } from "@/lib/autoCheckout";
 import { ORGANISATIONS, DEFAULT_ORGANISATION, getEmployeeOrganisation } from "@/lib/organisation";
 import { RECOMMENDED_DEPARTMENTS } from "@/lib/departments";
 import { getEmployeeExitDate, isEmployeeExited } from "@/lib/exitStatus";
+import { SHIFTS, getEmployeeShift, setShiftTag, hasShiftColumn, shiftDisplayName } from "@/lib/shifts";
 import { convertTo24Hour, formatTimeForDisplay, formatTimeForSave, parseDateAnd24HourToISTTimestamp } from "@/lib/timeFormat";
 import { updateCachedAttendance } from "@/lib/offlineBackup";
 import { 
@@ -85,6 +86,7 @@ export default function EmployeesTab({
   const [enableDefaultCheckout, setEnableDefaultCheckout] = useState(false);
   const [defaultCheckoutTime, setDefaultCheckoutTime] = useState("");
   const [organisation, setOrganisation] = useState<string>(DEFAULT_ORGANISATION);
+  const [shiftId, setShiftId] = useState<string>("");
   const [isUploading, setIsUploading] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
 
@@ -123,6 +125,7 @@ export default function EmployeesTab({
   const [editDefaultCheckoutTime, setEditDefaultCheckoutTime] = useState("");
   const [editOrganisation, setEditOrganisation] = useState<string>(DEFAULT_ORGANISATION);
   const [editExitDate, setEditExitDate] = useState<string>("");
+  const [editShiftId, setEditShiftId] = useState<string>("");
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
@@ -246,6 +249,7 @@ export default function EmployeesTab({
     setGroupMembers([""]);
     setAllowEntryTime(false);
     setOrganisation(DEFAULT_ORGANISATION);
+    setShiftId("");
     setShowForm(true);
   };
 
@@ -331,6 +335,7 @@ export default function EmployeesTab({
     setEditOrganisation(getEmployeeOrganisation(emp) || DEFAULT_ORGANISATION);
     const exitD = getEmployeeExitDate(emp);
     setEditExitDate(exitD || "");
+    setEditShiftId(getEmployeeShift(emp)?.id || "");
     const cleanMembers = (emp.group_members || '')
       .split(',')
       .map(m => m.trim())
@@ -373,7 +378,12 @@ export default function EmployeesTab({
         if (editOrganisation) tags.push(`__ORG:${editOrganisation}__`);
         if (editExitDate) tags.push(`__EXIT_DATE:${editExitDate}__`);
         groupMembersVal = tags.length > 0 ? tags.join(", ") : undefined;
+        groupMembersVal = setShiftTag(groupMembersVal, editShiftId);
       }
+
+      // Only write the "shift" column when it already exists in the data.
+      const shiftColumn = hasShiftColumn(editingEmployee);
+      const shiftVal = editCategory === 'Staff' ? (editShiftId || null) : null;
 
       const updatedEmp: Employee = {
         ...editingEmployee,
@@ -388,6 +398,7 @@ export default function EmployeesTab({
         default_checkout_time: defaultCheckoutVal || undefined,
         organisation: editCategory === 'Staff' ? (editOrganisation || undefined) : undefined,
         exit_date: editCategory === 'Staff' ? (editExitDate || null) : null,
+        ...(shiftColumn ? { shift: shiftVal } : {}),
       };
 
       if (navigator.onLine) {
@@ -404,7 +415,8 @@ export default function EmployeesTab({
             allow_entry_time_edit: updatedEmp.allow_entry_time_edit,
             default_checkout_time: updatedEmp.default_checkout_time || null,
             organisation: updatedEmp.organisation || null,
-            exit_date: updatedEmp.exit_date || null
+            exit_date: updatedEmp.exit_date || null,
+            ...(shiftColumn ? { shift: shiftVal } : {})
           })
           .eq('empId', updatedEmp.empId);
 
@@ -796,7 +808,11 @@ export default function EmployeesTab({
       if (defaultCheckoutVal) tags.push(`__DEFAULT_CHECKOUT:${defaultCheckoutVal}__`);
       if (organisation) tags.push(`__ORG:${organisation}__`);
       groupMembersVal = tags.length > 0 ? tags.join(", ") : undefined;
+      groupMembersVal = setShiftTag(groupMembersVal, shiftId);
     }
+
+    // Only write the "shift" column when it already exists in the data.
+    const shiftColumn = employees.some(e => hasShiftColumn(e));
 
     const newEmp: Employee = {
       empId, 
@@ -810,6 +826,7 @@ export default function EmployeesTab({
       allow_entry_time_edit: allowEntryTime,
       default_checkout_time: defaultCheckoutVal || undefined,
       organisation: category === 'Staff' ? (organisation || undefined) : undefined,
+      ...(shiftColumn ? { shift: category === 'Staff' ? (shiftId || null) : null } : {}),
       createdAt: new Date().toISOString()
     };
     
@@ -822,6 +839,7 @@ export default function EmployeesTab({
           delete sanitized.default_checkout_time;
           delete sanitized.organisation;
           delete sanitized.organization;
+          delete sanitized.shift;
           const { error: retryErr } = await supabase.from('employees').insert([sanitized]);
           if (retryErr) throw retryErr;
         }
@@ -841,6 +859,7 @@ export default function EmployeesTab({
     setEnableDefaultCheckout(false);
     setDefaultCheckoutTime("");
     setOrganisation(DEFAULT_ORGANISATION);
+    setShiftId("");
     setIsUploading(false);
     setShowForm(false);
     fetchEmployees();
@@ -1319,6 +1338,25 @@ export default function EmployeesTab({
                     >
                       {ORGANISATIONS.map(org => (
                         <option key={org} value={org}>{org}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {category === 'Staff' && role === 'admin' && (
+                  <div className="pt-2">
+                    <label className="block text-xs font-bold text-gray-500 mb-1 flex items-center space-x-1">
+                      <Clock size={13} className="text-gray-500" />
+                      <span>Shift</span>
+                    </label>
+                    <select
+                      value={shiftId}
+                      onChange={e => setShiftId(e.target.value)}
+                      className="w-full bg-gray-50 border border-gray-200 p-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 font-medium text-sm"
+                    >
+                      <option value="">No shift set</option>
+                      {SHIFTS.map(s => (
+                        <option key={s.id} value={s.id}>{shiftDisplayName(s)}</option>
                       ))}
                     </select>
                   </div>
@@ -1967,6 +2005,26 @@ export default function EmployeesTab({
                 </div>
               )}
 
+              {/* Shift Dropdown (for Staff, admin only) */}
+              {editCategory === 'Staff' && role === 'admin' && (
+                <div>
+                  <label className="block text-xs font-bold text-gray-500 mb-1 flex items-center space-x-1">
+                    <Clock size={13} className="text-gray-500" />
+                    <span>Shift</span>
+                  </label>
+                  <select
+                    value={editShiftId}
+                    onChange={(e) => setEditShiftId(e.target.value)}
+                    className="w-full bg-gray-50 border border-gray-200 p-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 font-medium text-sm"
+                  >
+                    <option value="">No shift set</option>
+                    {SHIFTS.map(s => (
+                      <option key={s.id} value={s.id}>{shiftDisplayName(s)}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Allow Entry Time Edit Toggle (for Staff) */}
               {editCategory === 'Staff' && (
                 <>
@@ -2552,6 +2610,18 @@ export default function EmployeesTab({
                     <span>Relieved / Exit Date: {getEmployeeExitDate(selectedEmployee)}</span>
                   </div>
                 )}
+
+                {role === 'admin' && (selectedEmployee.category || 'Staff') === 'Staff' && (() => {
+                  const shift = getEmployeeShift(selectedEmployee);
+                  return (
+                    <div className={`mt-2 inline-flex items-center space-x-1.5 px-3 py-1 rounded-xl text-xs font-semibold border max-w-full ${
+                      shift ? 'bg-blue-50 border-blue-200 text-blue-800' : 'bg-gray-50 border-gray-200 text-gray-500'
+                    }`}>
+                      <Clock size={13} className={`shrink-0 ${shift ? 'text-blue-600' : 'text-gray-400'}`} />
+                      <span className="leading-snug text-left">Shift: {shiftDisplayName(shift)}</span>
+                    </div>
+                  );
+                })()}
 
                 {(() => {
                   const cleanGroup = selectedEmployee.group_members
