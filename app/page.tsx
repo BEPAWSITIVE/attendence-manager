@@ -65,6 +65,8 @@ export default function Home() {
   const [offlineStats, setOfflineStats] = useState<OfflineBackupStats>(() => getOfflineBackupStats());
   const [isOffline, setIsOffline] = useState(false);
   const [isSyncingBackup, setIsSyncingBackup] = useState(false);
+  const [authErrorMsg, setAuthErrorMsg] = useState<string>("");
+  const [needsAuthUpgrade, setNeedsAuthUpgrade] = useState(false);
   const [todayCount, setTodayCount] = useState<number>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -79,12 +81,36 @@ export default function Home() {
     return 0;
   });
 
-  const fetchRole = async (userId: string) => {
+  const buildGuardSessionFromAuthUser = (authUser: any) => {
+    const appMeta = authUser?.app_metadata || {};
+    const userMeta = authUser?.user_metadata || {};
+    if (appMeta.account_type !== 'guard' && userMeta.role !== 'guard') return null;
+    const restored = {
+      id: appMeta.guard_id || userMeta.guard_id || authUser.id,
+      loginId: appMeta.login_id || userMeta.login_id || (authUser.email ? authUser.email.split('@')[0] : 'guard'),
+      name: appMeta.name || userMeta.name || 'Duty Guard',
+      type: appMeta.guard_type === 'guest' ? 'guest' : 'permanent',
+      gate: appMeta.gate || 'Main Gate',
+      loginTime: Date.now(),
+    };
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('ams_guard_session', JSON.stringify(restored));
+    }
+    return restored;
+  };
+
+  const fetchRole = async (userId: string, authUser?: any) => {
     try {
-      const { data, error } = await supabase.from('user_roles').select('role').eq('user_id', userId).single();
-      
+      const { data, error } = await supabase
+        .from('user_roles')
+        .select('role')
+        .eq('user_id', userId)
+        .maybeSingle();
+
       if (!error && data && (data.role === "admin" || data.role === "guard")) {
         const resolvedRole = data.role as "admin" | "guard";
+        setAuthErrorMsg("");
+        setNeedsAuthUpgrade(false);
         setRole(resolvedRole);
         if (typeof window !== 'undefined') {
           localStorage.setItem('ams_user_role', resolvedRole);
@@ -92,12 +118,31 @@ export default function Home() {
         if (resolvedRole === "admin") {
           setActiveTab((prev) => (prev === "scanner" || prev === "parcels" ? "reports" : prev));
         } else {
+          if (authUser && typeof window !== 'undefined' && !localStorage.getItem('ams_guard_session')) {
+            const restored = buildGuardSessionFromAuthUser(authUser);
+            if (restored) setGuardSession(restored);
+          }
           setActiveTab((prev) => (prev === "reports" || prev === "settings" || prev === "logs" ? "scanner" : prev));
         }
         return;
       }
 
-      // If network error, timeout, or offline: preserve cached role
+      // If Supabase responded cleanly without network error and this user has NO role in user_roles:
+      // Prevent unauthorized self-registered users from entering Admin or Guard views.
+      if (!error && !data) {
+        console.warn("Authenticated user has no assigned role in user_roles; denying access.");
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('ams_user_role');
+          localStorage.removeItem('ams_guard_session');
+        }
+        setGuardSession(null);
+        setSession(null);
+        setAuthErrorMsg("This account is not assigned an Admin or Guard role. Ask an Admin to enable access.");
+        await supabase.auth.signOut();
+        return;
+      }
+
+      // Network/offline error: preserve cached role so logged-in staff/guards stay signed in offline
       if (typeof window !== 'undefined') {
         const cachedRole = localStorage.getItem('ams_user_role') as "admin" | "guard" | null;
         if (cachedRole) {
@@ -108,14 +153,6 @@ export default function Home() {
             setActiveTab((prev) => (prev === "reports" || prev === "settings" || prev === "logs" ? "scanner" : prev));
           }
           return;
-        }
-      }
-
-      // If server responded cleanly without error but user has no admin record
-      if (!error && (!data || data.role !== "admin")) {
-        setRole("guard");
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('ams_user_role', 'guard');
         }
       }
     } catch (err) {
@@ -169,7 +206,7 @@ export default function Home() {
     supabase.auth.getSession().then(async ({ data: { session } }) => {
       setSession(session);
       if (session) {
-        await fetchRole(session.user.id);
+        await fetchRole(session.user.id, session.user);
         triggerBackup();
       }
       setLoading(false);
@@ -177,31 +214,44 @@ export default function Home() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
       setSession(session);
       if (session) {
+        setNeedsAuthUpgrade(false);
         const hasCached = typeof window !== 'undefined' && localStorage.getItem('ams_user_role');
         if (!hasCached) {
           setRoleLoading(true);
         }
-        await fetchRole(session.user.id);
+        await fetchRole(session.user.id, session.user);
         setRoleLoading(false);
         triggerBackup();
       } else {
-        setRole("guard");
-        setActiveTab("scanner");
-        if (typeof window !== 'undefined') {
-          localStorage.removeItem('ams_user_role');
-          localStorage.removeItem('ams_active_tab');
-          sessionStorage.removeItem('ams_active_tab');
+        const hasLegacyGuardSession =
+          typeof window !== 'undefined' && Boolean(localStorage.getItem('ams_guard_session'));
+        // Do NOT log out or wipe cached tabs when an offline/legacy Guard tablet reloads
+        if (event === 'SIGNED_OUT' || !hasLegacyGuardSession) {
+          setRole("guard");
+          setActiveTab("scanner");
+          if (typeof window !== 'undefined') {
+            localStorage.removeItem('ams_user_role');
+            localStorage.removeItem('ams_active_tab');
+            sessionStorage.removeItem('ams_active_tab');
+          }
         }
       }
     });
 
+    const handleUpgradeNeeded = () => {
+      if (typeof window !== 'undefined' && navigator.onLine && localStorage.getItem('ams_guard_session')) {
+        setNeedsAuthUpgrade(true);
+      }
+    };
+    window.addEventListener('ams_auth_upgrade_needed', handleUpgradeNeeded);
+
     const handleOnline = () => {
       setIsOffline(false);
       supabase.auth.getSession().then(({ data: { session } }) => {
-        if (session) fetchRole(session.user.id);
+        if (session) fetchRole(session.user.id, session.user);
       });
       triggerBackup();
     };
@@ -273,6 +323,7 @@ export default function Home() {
       window.removeEventListener('ams_today_count_changed', handleCountChanged);
       window.removeEventListener('ai_scan_result', handleAiScan);
       window.removeEventListener('ams_guard_login', handleGuardAuth);
+      window.removeEventListener('ams_auth_upgrade_needed', handleUpgradeNeeded);
     };
   }, []);
 
@@ -283,6 +334,7 @@ export default function Home() {
       localStorage.removeItem('ams_guard_session');
       sessionStorage.removeItem('ams_active_tab');
     }
+    setNeedsAuthUpgrade(false);
     setGuardSession(null);
     setRole("guard");
     setActiveTab("scanner");
@@ -294,7 +346,7 @@ export default function Home() {
   }
 
   if (!session && !guardSession) {
-    return <AuthScreen onGuardLogin={() => {
+    return <AuthScreen externalError={authErrorMsg} onGuardLogin={() => {
       try {
         const raw = localStorage.getItem('ams_guard_session');
         if (raw) {
@@ -448,6 +500,21 @@ export default function Home() {
           )}
         </div>
       </header>
+
+      {needsAuthUpgrade && !session && !isOffline && (
+        <div className="mx-3 mb-2 p-2.5 bg-amber-50 border border-amber-200 rounded-xl flex items-center justify-between gap-2 text-xs text-amber-900 shadow-xs z-30 relative">
+          <span className="font-semibold leading-snug">
+            Security update active: scans are safely saved offline. Tap Sign In to refresh cloud sync.
+          </span>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg font-bold text-[11px] shrink-0 whitespace-nowrap"
+          >
+            Refresh Login
+          </button>
+        </div>
+      )}
 
       <main className="h-[calc(100vh-140px)] overflow-y-auto relative">
         {activeTab === "scanner" && role === "guard" && <ScannerTab />}

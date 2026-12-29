@@ -16,3 +16,5 @@ services:
       - NODE_ENV=production
       - NEXT_PUBLIC_SUPABASE_URL=https://rcsjwdtatnqodekwqpur.supabase.co
       - NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_oczVf9MN6xKzfYNcIy37uQ_4V0Y4mE0
+      - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY:-}
+      - CRON_SECRET=${CRON_SECRET:-}

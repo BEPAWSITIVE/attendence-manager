@@ -1,5 +1,6 @@
 import { Metadata } from 'next';
-import { supabase, Employee } from '@/lib/supabase';
+import { Employee } from '@/lib/supabase';
+import { getSupabaseServerClient } from '@/lib/supabaseAdmin';
 import { 
   Briefcase, 
   Truck, 
@@ -21,26 +22,46 @@ type Props = {
 
 export const revalidate = 60;
 
+/**
+ * Sanitizes an Employee record so sensitive internal fields (phone numbers, document URLs,
+ * and non-vehicle ID numbers) are never exposed on the public verification page.
+ */
+function sanitizePublicEmployee(raw: Employee | null): Employee | null {
+  if (!raw) return null;
+  if (raw.category === 'Guard' || raw.category === 'GuestGuard') return null;
+  return {
+    empId: raw.empId,
+    name: raw.name,
+    department: raw.department,
+    createdAt: raw.createdAt,
+    category: raw.category,
+    vehicle_plate: raw.category === 'Vehicle' ? raw.vehicle_plate : undefined,
+    group_members: raw.group_members,
+    exit_date: raw.exit_date,
+  };
+}
+
 async function fetchEmployee(id: string): Promise<Employee | null> {
   const decodedId = decodeURIComponent(id || '').trim();
   if (!decodedId) return null;
 
   try {
-    const { data, error } = await supabase
+    const serverClient = getSupabaseServerClient();
+    const { data, error } = await serverClient
       .from('employees')
       .select('*')
       .eq('empId', decodedId)
       .maybeSingle();
 
     if (error || !data) {
-      const { data: fallbackData } = await supabase
+      const { data: fallbackData } = await serverClient
         .from('employees')
         .select('*')
         .ilike('empId', decodedId)
         .maybeSingle();
-      return fallbackData || null;
+      return sanitizePublicEmployee((fallbackData as Employee) || null);
     }
-    return data;
+    return sanitizePublicEmployee(data as Employee);
   } catch (err) {
     console.error('Error fetching employee verification:', err);
     return null;

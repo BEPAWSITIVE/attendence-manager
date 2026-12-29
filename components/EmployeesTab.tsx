@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
-import { supabase, Employee, AttendanceRecord } from "@/lib/supabase";
+import { supabase, notifySessionUpgradeIfNeeded, Employee, AttendanceRecord } from "@/lib/supabase";
 import { localdb } from "@/lib/localdb";
 import { QRCodeCanvas } from "qrcode.react";
 import { 
@@ -787,9 +787,13 @@ export default function EmployeesTab({
           if (retryErr) throw retryErr;
         }
       } catch (err: any) {
-        alert("Error adding profile: " + err.message);
-        setIsUploading(false);
-        return;
+        notifySessionUpgradeIfNeeded(err);
+        // Save locally into offline queue so visitor registration is never lost
+        await localdb.employeeQueue.put(newEmp);
+        const cached = localStorage.getItem('cached_employees');
+        const currentList = cached ? JSON.parse(cached) : [];
+        currentList.unshift(newEmp);
+        localStorage.setItem('cached_employees', JSON.stringify(currentList));
       }
     } else {
       await localdb.employeeQueue.put(newEmp);

@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
-import { supabase, AttendanceRecord, Employee } from "@/lib/supabase";
+import { supabase, notifySessionUpgradeIfNeeded, AttendanceRecord, Employee } from "@/lib/supabase";
 import { localdb } from "@/lib/localdb";
 import { CheckCircle2, AlertCircle, X, Truck, Package, Search, ChevronUp, ChevronDown, Loader2, Sparkles, Camera, Flashlight, FlashlightOff, WifiOff, ClipboardList, RefreshCw, Clock, Pencil } from "lucide-react";
 import { syncOfflineDataBackup, updateCachedEmployee, updateCachedAttendance } from "@/lib/offlineBackup";
@@ -485,6 +485,33 @@ const playWarningSound = () => {
   } catch (err) {}
 };
 
+const persistAttendanceWrite = async (
+  mode: 'insert' | 'update',
+  record: AttendanceRecord,
+  updateFields?: Record<string, any>
+): Promise<boolean> => {
+  if (typeof navigator !== 'undefined' && navigator.onLine) {
+    try {
+      const { error } =
+        mode === 'insert'
+          ? await supabase.from('attendance').insert([record])
+          : await supabase
+              .from('attendance')
+              .update(updateFields || record)
+              .eq('recordId', record.recordId);
+
+      if (!error) return true;
+      notifySessionUpgradeIfNeeded(error);
+      console.warn(`Online attendance ${mode} fell back to offline queue:`, error.message);
+    } catch (err) {
+      notifySessionUpgradeIfNeeded(err);
+      console.warn(`Online attendance ${mode} exception, queuing offline:`, err);
+    }
+  }
+  await localdb.syncQueue.put({ ...record, isSynced: 0 });
+  return false;
+};
+
 export default function ScannerTab() {
   const [scanResult, setScanResult] = useState<{ success: boolean; msg: string; isVehicle?: boolean } | null>(null);
   const [isScanning, setIsScanning] = useState(false);
@@ -700,24 +727,16 @@ export default function ScannerTab() {
         updatedAt: new Date().toISOString()
       };
 
-      if (navigator.onLine) {
-        const { error } = await supabase
-          .from('attendance')
-          .update({
-            inTime: updatedRecord.inTime,
-            inTimestamp: updatedRecord.inTimestamp,
-            outTime: updatedRecord.outTime || null,
-            outTimestamp: updatedRecord.outTimestamp || null,
-            totalHours: updatedRecord.totalHours || null,
-            isSynced: 1,
-            updatedAt: updatedRecord.updatedAt
-          })
-          .eq('recordId', updatedRecord.recordId);
-
-        if (error) throw error;
-      } else {
-        await localdb.syncQueue.put(updatedRecord);
-      }
+      const syncedOnline = await persistAttendanceWrite('update', updatedRecord, {
+        inTime: updatedRecord.inTime,
+        inTimestamp: updatedRecord.inTimestamp,
+        outTime: updatedRecord.outTime || null,
+        outTimestamp: updatedRecord.outTimestamp || null,
+        totalHours: updatedRecord.totalHours || null,
+        isSynced: 1,
+        updatedAt: updatedRecord.updatedAt,
+      });
+      updatedRecord.isSynced = syncedOnline ? 1 : 0;
 
       updateCachedAttendance(updatedRecord);
       updateTodayRecord(updatedRecord);
@@ -768,20 +787,13 @@ export default function ScannerTab() {
             updatedAt: new Date().toISOString()
           };
 
-          if (navigator.onLine) {
-            const { error } = await supabase
-              .from('attendance')
-              .update({
-                inTime: updatedRecord.inTime,
-                inTimestamp: updatedRecord.inTimestamp,
-                isSynced: 1,
-                updatedAt: updatedRecord.updatedAt
-              })
-              .eq('recordId', updatedRecord.recordId);
-            if (error) throw error;
-          } else {
-            await localdb.syncQueue.put(updatedRecord);
-          }
+          const syncedOnline = await persistAttendanceWrite('update', updatedRecord, {
+            inTime: updatedRecord.inTime,
+            inTimestamp: updatedRecord.inTimestamp,
+            isSynced: 1,
+            updatedAt: updatedRecord.updatedAt,
+          });
+          updatedRecord.isSynced = syncedOnline ? 1 : 0;
 
           updateCachedAttendance(updatedRecord);
           updateTodayRecord(updatedRecord);
@@ -789,7 +801,7 @@ export default function ScannerTab() {
           playSuccessSound();
           setScanResult({
             success: true,
-            msg: `${profile.name} Check IN Updated to ${formattedIn12}` + (navigator.onLine ? '' : ' (Offline)')
+            msg: `${profile.name} Check IN Updated to ${formattedIn12}` + (syncedOnline ? '' : ' (Offline)'),
           });
         } else {
           // Creating a new IN record
@@ -807,12 +819,8 @@ export default function ScannerTab() {
             updatedAt: new Date().toISOString()
           };
 
-          if (navigator.onLine) {
-            const { error } = await supabase.from('attendance').insert([newRecord]);
-            if (error) throw error;
-          } else {
-            await localdb.syncQueue.put(newRecord);
-          }
+          const syncedOnline = await persistAttendanceWrite('insert', newRecord);
+          newRecord.isSynced = syncedOnline ? 1 : 0;
 
           updateCachedAttendance(newRecord);
           updateTodayRecord(newRecord);
@@ -820,7 +828,7 @@ export default function ScannerTab() {
           playSuccessSound();
           setScanResult({
             success: true,
-            msg: `${profile.name} Checked IN at ${formattedIn12}` + (navigator.onLine ? '' : ' (Offline)')
+            msg: `${profile.name} Checked IN at ${formattedIn12}` + (syncedOnline ? '' : ' (Offline)'),
           });
         }
       } else {
@@ -845,6 +853,7 @@ export default function ScannerTab() {
         const hrs = Math.floor(diffMs / 3600000);
         const mins = Math.floor((diffMs % 3600000) / 60000);
         const totalHours = `${hrs}h ${mins}m`;
+        let syncedOnline = true;
 
         if (lastRecord && lastRecord.status === 'IN') {
           const updatedRecord: AttendanceRecord = {
@@ -862,12 +871,8 @@ export default function ScannerTab() {
             updatedAt: new Date().toISOString()
           };
 
-          if (navigator.onLine) {
-            const { error } = await supabase.from('attendance').update(updatedRecord).eq('recordId', lastRecord.recordId);
-            if (error) throw error;
-          } else {
-            await localdb.syncQueue.put(updatedRecord);
-          }
+          syncedOnline = await persistAttendanceWrite('update', updatedRecord);
+          updatedRecord.isSynced = syncedOnline ? 1 : 0;
 
           updateCachedAttendance(updatedRecord);
           updateTodayRecord(updatedRecord);
@@ -890,12 +895,8 @@ export default function ScannerTab() {
             updatedAt: new Date().toISOString()
           };
 
-          if (navigator.onLine) {
-            const { error } = await supabase.from('attendance').insert([newRecord]);
-            if (error) throw error;
-          } else {
-            await localdb.syncQueue.put(newRecord);
-          }
+          syncedOnline = await persistAttendanceWrite('insert', newRecord);
+          newRecord.isSynced = syncedOnline ? 1 : 0;
 
           updateCachedAttendance(newRecord);
           updateTodayRecord(newRecord);
@@ -904,7 +905,7 @@ export default function ScannerTab() {
         playSuccessSound();
         setScanResult({
           success: true,
-          msg: `${profile.name} Checked OUT at ${formattedOut12} (${totalHours})` + (navigator.onLine ? '' : ' (Offline)')
+          msg: `${profile.name} Checked OUT at ${formattedOut12} (${totalHours})` + (syncedOnline ? '' : ' (Offline)')
         });
       }
 
@@ -1333,16 +1334,13 @@ export default function ScannerTab() {
           updatedAt: today.toISOString()
         };
 
-        if (navigator.onLine) {
-          await supabase.from('attendance').update(updatedRecord).eq('recordId', lastRecord.recordId);
-        } else {
-          await localdb.syncQueue.put(updatedRecord);
-        }
+        const checkOutSyncedOnline = await persistAttendanceWrite('update', updatedRecord as AttendanceRecord);
+        updatedRecord.isSynced = checkOutSyncedOnline ? 1 : 0;
         updateCachedAttendance(updatedRecord as any);
         updateTodayRecord(updatedRecord as AttendanceRecord);
         
         playSuccessSound();
-        setScanResult({ success: true, msg: `${emp.name} Checked OUT at ${timeStr}` + (navigator.onLine ? '' : ' (Offline)') });
+        setScanResult({ success: true, msg: `${emp.name} Checked OUT at ${timeStr}` + (checkOutSyncedOnline ? '' : ' (Offline)') });
       } else {
         // Checking IN: If already checked OUT today, enforce 5-minute cooldown before checking in again
         if (lastRecord && lastRecord.status === 'OUT' && lastRecord.outTimestamp) {
@@ -1383,16 +1381,13 @@ export default function ScannerTab() {
           updatedAt: today.toISOString()
         };
 
-        if (navigator.onLine) {
-          await supabase.from('attendance').insert([newRecord]);
-        } else {
-          await localdb.syncQueue.put(newRecord);
-        }
+        const checkInSyncedOnline = await persistAttendanceWrite('insert', newRecord as AttendanceRecord);
+        newRecord.isSynced = checkInSyncedOnline ? 1 : 0;
         updateCachedAttendance(newRecord as any);
         updateTodayRecord(newRecord as AttendanceRecord);
         
         playSuccessSound();
-        setScanResult({ success: true, msg: `${emp.name} Checked IN at ${timeStr}` + (navigator.onLine ? '' : ' (Offline)') });
+        setScanResult({ success: true, msg: `${emp.name} Checked IN at ${timeStr}` + (checkInSyncedOnline ? '' : ' (Offline)') });
       }
 
       setTimeout(() => {
@@ -1438,15 +1433,12 @@ export default function ScannerTab() {
         updatedAt: today.toISOString()
       };
 
-      if (navigator.onLine) {
-        await supabase.from('attendance').insert([newRecord]);
-      } else {
-        await localdb.syncQueue.put(newRecord);
-      }
+      const dispatchSyncedOnline = await persistAttendanceWrite('insert', newRecord as AttendanceRecord);
+      newRecord.isSynced = dispatchSyncedOnline ? 1 : 0;
       updateCachedAttendance(newRecord as any);
       updateTodayRecord(newRecord as AttendanceRecord);
       playSuccessSound();
-      setScanResult({ success: true, isVehicle: true, msg: `Vehicle ${profile.name} Dispatched by ${driverName}` + (navigator.onLine ? '' : ' (Offline)') });
+      setScanResult({ success: true, isVehicle: true, msg: `Vehicle ${profile.name} Dispatched by ${driverName}` + (dispatchSyncedOnline ? '' : ' (Offline)') });
     } else {
       const meterOut = lastRecord.meter_out || 0;
       const meterIn = parseFloat(meterReading);
@@ -1466,15 +1458,12 @@ export default function ScannerTab() {
         updatedAt: today.toISOString()
       };
 
-      if (navigator.onLine) {
-        await supabase.from('attendance').update(updatedRecord).eq('recordId', lastRecord.recordId);
-      } else {
-        await localdb.syncQueue.put(updatedRecord);
-      }
+      const returnSyncedOnline = await persistAttendanceWrite('update', updatedRecord as AttendanceRecord);
+      updatedRecord.isSynced = returnSyncedOnline ? 1 : 0;
       updateCachedAttendance(updatedRecord as any);
       updateTodayRecord(updatedRecord as AttendanceRecord);
       playSuccessSound();
-      setScanResult({ success: true, isVehicle: true, msg: `Vehicle ${profile.name} Returned. ${consumed} units used.` + (navigator.onLine ? '' : ' (Offline)') });
+      setScanResult({ success: true, isVehicle: true, msg: `Vehicle ${profile.name} Returned. ${consumed} units used.` + (returnSyncedOnline ? '' : ' (Offline)') });
     }
 
     setVehicleModal(null);
@@ -1667,16 +1656,13 @@ export default function ScannerTab() {
       updatedAt: today.toISOString()
     };
 
-    if (navigator.onLine) {
-      await supabase.from('attendance').update(updatedRecord).eq('recordId', lastRecord.recordId);
-    } else {
-      await localdb.syncQueue.put(updatedRecord);
-    }
+    const parcelSyncedOnline = await persistAttendanceWrite('update', updatedRecord as AttendanceRecord);
+    updatedRecord.isSynced = parcelSyncedOnline ? 1 : 0;
     updateCachedAttendance(updatedRecord as any);
     updateTodayRecord(updatedRecord as AttendanceRecord);
     
     playSuccessSound();
-    setScanResult({ success: true, msg: `Parcel picked up by ${pickerName}` + (navigator.onLine ? '' : ' (Offline)') });
+    setScanResult({ success: true, msg: `Parcel picked up by ${pickerName}` + (parcelSyncedOnline ? '' : ' (Offline)') });
     setParcelModal(null);
     setPickerName("");
     
