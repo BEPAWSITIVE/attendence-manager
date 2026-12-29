@@ -24,3 +24,13 @@ body {
 .pt-safe {
   padding-top: max(0.75rem, env(safe-area-inset-top, 0.75rem));
 }
+
+/* Bottom sheet slide-up (Reports "Today" lists) */
+@keyframes sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+.animate-sheet-up {
+  animation: sheet-up 0.25s ease-out;
+}
