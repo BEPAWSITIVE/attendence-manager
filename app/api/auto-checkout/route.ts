@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { supabase, AttendanceRecord, Employee } from '@/lib/supabase';
+import { AttendanceRecord, Employee } from '@/lib/supabase';
+import { getSupabaseServerClient } from '@/lib/supabaseAdmin';
 import { convertTo24Hour, formatTimeForDisplay, parseDateAnd24HourToISTTimestamp } from '@/lib/timeFormat';
 
 export const dynamic = 'force-dynamic';
@@ -19,8 +20,16 @@ function getDefaultCheckoutTime(emp: Employee | null | undefined): string | null
   return null;
 }
 
+function isAuthorizedCron(req?: Request): boolean {
+  const cronSecret = process.env.CRON_SECRET?.trim();
+  if (!cronSecret || !req) return true;
+  const auth = req.headers.get('authorization') || '';
+  return auth === `Bearer ${cronSecret}`;
+}
+
 async function handleAutoCheckout() {
-  const { data: activeRecords, error: attErr } = await supabase
+  const serverClient = getSupabaseServerClient();
+  const { data: activeRecords, error: attErr } = await serverClient
     .from('attendance')
     .select('*')
     .eq('status', 'IN');
@@ -33,7 +42,7 @@ async function handleAutoCheckout() {
     return NextResponse.json({ success: true, processedCount: 0, message: "No active IN records to process" });
   }
 
-  const { data: employees, error: empErr } = await supabase
+  const { data: employees, error: empErr } = await serverClient
     .from('employees')
     .select('*');
 
@@ -80,7 +89,7 @@ async function handleAutoCheckout() {
         updatedAt: new Date().toISOString()
       };
 
-      const { error: updErr } = await supabase
+      const { error: updErr } = await serverClient
         .from('attendance')
         .update(updated)
         .eq('recordId', record.recordId);
@@ -104,10 +113,16 @@ async function handleAutoCheckout() {
   });
 }
 
-export async function GET() {
+export async function GET(req: Request) {
+  if (!isAuthorizedCron(req)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   return handleAutoCheckout();
 }
 
-export async function POST() {
+export async function POST(req: Request) {
+  if (!isAuthorizedCron(req)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   return handleAutoCheckout();
 }

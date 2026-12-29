@@ -6,16 +6,20 @@ import { syncOfflineDataBackup } from "@/lib/offlineBackup";
 import { verifyGuardLogin } from "@/lib/guardAuth";
 import Image from "next/image";
 
-export default function AuthScreen({ onGuardLogin }: { onGuardLogin?: () => void }) {
-  const [view, setView] = useState<'login' | 'signup' | 'forgot' | 'update'>('login');
+export default function AuthScreen({ onGuardLogin, externalError }: { onGuardLogin?: () => void; externalError?: string }) {
+  const [view, setView] = useState<'login' | 'forgot' | 'update'>('login');
   
   // Unified Login States
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(externalError || "");
   const [success, setSuccess] = useState("");
+
+  useEffect(() => {
+    if (externalError) setError(externalError);
+  }, [externalError]);
 
   useEffect(() => {
     // Check if user clicked a password reset link
@@ -134,15 +138,6 @@ export default function AuthScreen({ onGuardLogin }: { onGuardLogin?: () => void
     }
   };
 
-  const handleSignup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true); setError(""); setSuccess("");
-    const { error } = await supabase.auth.signUp({ email: identifier.trim(), password });
-    if (error) setError(error.message);
-    else setSuccess("Check your email for a confirmation link!");
-    setLoading(false);
-  };
-
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true); setError(""); setSuccess("");
@@ -187,15 +182,12 @@ export default function AuthScreen({ onGuardLogin }: { onGuardLogin?: () => void
           <div className="text-center mb-6">
             <h2 className="text-lg font-bold text-gray-800">
               {view === 'login' ? 'Sign In' : 
-               view === 'signup' ? 'Create Admin Account' : 
                view === 'forgot' ? 'Reset Password' : 
                'Set New Password'}
             </h2>
             <p className="text-xs text-gray-500 mt-1">
               {view === 'login' 
                 ? 'Enter your Login ID or Email to continue' 
-                : view === 'signup'
-                ? 'Enter your administrator credentials'
                 : view === 'forgot'
                 ? 'Enter your registered email address'
                 : 'Enter your new password below'}
@@ -209,7 +201,6 @@ export default function AuthScreen({ onGuardLogin }: { onGuardLogin?: () => void
           <form 
             onSubmit={
               view === 'login' ? handleUnifiedLogin :
-              view === 'signup' ? handleSignup :
               view === 'forgot' ? handleResetPassword :
               handleUpdatePassword
             } 
@@ -225,7 +216,7 @@ export default function AuthScreen({ onGuardLogin }: { onGuardLogin?: () => void
                     {view === 'login' ? <User size={18} /> : <Mail size={18} />}
                   </div>
                   <input
-                    type={view === 'forgot' || view === 'signup' ? 'email' : 'text'}
+                    type={view === 'forgot' ? 'email' : 'text'}
                     value={identifier}
                     onChange={(e) => setIdentifier(e.target.value)}
                     className="w-full bg-gray-50 border border-gray-200 pl-10 pr-3.5 py-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-sm font-semibold transition-all"
@@ -252,7 +243,7 @@ export default function AuthScreen({ onGuardLogin }: { onGuardLogin?: () => void
                     className="w-full bg-gray-50 border border-gray-200 pl-10 pr-10 py-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 text-sm font-medium transition-all"
                     placeholder="••••••••"
                     required
-                    minLength={view === 'signup' || view === 'update' ? 6 : undefined}
+                    minLength={view === 'update' ? 6 : undefined}
                   />
                   <button
                     type="button"
@@ -275,7 +266,6 @@ export default function AuthScreen({ onGuardLogin }: { onGuardLogin?: () => void
                   <>
                     <span>
                       {view === 'login' ? 'Sign In' :
-                       view === 'signup' ? 'Create Account' :
                        view === 'forgot' ? 'Send Reset Link' :
                        'Save Password'}
                     </span>

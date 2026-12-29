@@ -1,4 +1,4 @@
-import { supabase, Employee, AttendanceRecord, Parcel } from './supabase';
+import { supabase, notifySessionUpgradeIfNeeded, Employee, AttendanceRecord, Parcel } from './supabase';
 import { localdb } from './localdb';
 import { appLogger } from './logger';
 
@@ -11,6 +11,46 @@ export interface OfflineBackupStats {
 }
 
 let isSyncing = false;
+
+/**
+ * Flushes any queued offline writes (attendance, visitors, parcels) to Supabase before refreshing caches.
+ */
+async function flushPendingOfflineQueues(): Promise<void> {
+  try {
+    const queuedEmps = await localdb.employeeQueue.toArray();
+    for (const emp of queuedEmps) {
+      const { error } = await supabase.from('employees').upsert(emp);
+      if (!error) {
+        await localdb.employeeQueue.delete(emp.empId);
+      } else {
+        notifySessionUpgradeIfNeeded(error);
+      }
+    }
+
+    const queuedAtt = await localdb.syncQueue.toArray();
+    for (const rec of queuedAtt) {
+      const syncedRec = { ...rec, isSynced: 1 };
+      const { error } = await supabase.from('attendance').upsert(syncedRec);
+      if (!error) {
+        await localdb.syncQueue.delete(rec.recordId);
+      } else {
+        notifySessionUpgradeIfNeeded(error);
+      }
+    }
+
+    const queuedParcels = await localdb.parcelQueue.toArray();
+    for (const parcel of queuedParcels) {
+      const { error } = await supabase.from('parcels').upsert(parcel);
+      if (!error) {
+        await localdb.parcelQueue.delete(parcel.id);
+      } else {
+        notifySessionUpgradeIfNeeded(error);
+      }
+    }
+  } catch (err) {
+    console.warn('Background queue flush skipped:', err);
+  }
+}
 
 /**
  * Perform a full offline backup of employees, today's attendance logs, and parcels.
@@ -50,7 +90,7 @@ export async function syncOfflineDataBackup(): Promise<{
 
   isSyncing = true;
   try {
-    const todayStr = new Date().toISOString().split('T')[0];
+    await flushPendingOfflineQueues();
 
     // 1. Fetch ALL Personnel Profiles (Staff, Visitors, Vehicles, Volunteers - excluding Guard credential accounts)
     const { data: employees, error: empErr } = await supabase
@@ -60,7 +100,10 @@ export async function syncOfflineDataBackup(): Promise<{
       .neq('category', 'GuestGuard')
       .order('createdAt', { ascending: false });
 
-    if (empErr) throw empErr;
+    if (empErr) {
+      notifySessionUpgradeIfNeeded(empErr);
+      throw empErr;
+    }
 
     if (employees && Array.isArray(employees)) {
       localStorage.setItem('cached_employees', JSON.stringify(employees));
@@ -73,7 +116,10 @@ export async function syncOfflineDataBackup(): Promise<{
       .order('inTimestamp', { ascending: false })
       .limit(300);
 
-    if (logErr) throw logErr;
+    if (logErr) {
+      notifySessionUpgradeIfNeeded(logErr);
+      throw logErr;
+    }
 
     if (logs && Array.isArray(logs)) {
       localStorage.setItem('cached_logs', JSON.stringify(logs));

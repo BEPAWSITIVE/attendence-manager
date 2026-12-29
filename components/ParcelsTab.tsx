@@ -1,6 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
-import { supabase, Parcel } from "@/lib/supabase";
+import { supabase, notifySessionUpgradeIfNeeded, Parcel } from "@/lib/supabase";
 import { localdb } from "@/lib/localdb";
 import { X, Package, Search, Camera, Clock, CheckCircle2 } from "lucide-react";
 
@@ -163,9 +163,8 @@ export default function ParcelsTab({ role = "guard", initialAiData, onAiDataCons
           }
         }
       } catch (err: any) {
-        alert("Error adding parcel: " + err.message);
-        setIsUploading(false);
-        return;
+        notifySessionUpgradeIfNeeded(err);
+        await localdb.parcelQueue.put(newParcel);
       }
     } else {
       await localdb.parcelQueue.put(newParcel);
@@ -188,7 +187,11 @@ export default function ParcelsTab({ role = "guard", initialAiData, onAiDataCons
     };
 
     if (navigator.onLine) {
-      await supabase.from('parcels').update(updatedParcel).eq('id', updatedParcel.id);
+      const { error } = await supabase.from('parcels').update(updatedParcel).eq('id', updatedParcel.id);
+      if (error) {
+        notifySessionUpgradeIfNeeded(error);
+        await localdb.parcelQueue.put(updatedParcel);
+      }
     } else {
       await localdb.parcelQueue.put(updatedParcel);
     }

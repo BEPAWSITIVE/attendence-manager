@@ -91,6 +91,7 @@ export default function SettingsTab() {
   const [isSavingGuard, setIsSavingGuard] = useState(false);
   const [showPasswordMap, setShowPasswordMap] = useState<Record<string, boolean>>({});
   const [copiedGuardId, setCopiedGuardId] = useState<string | null>(null);
+  const [sessionGuardPlaintextMap, setSessionGuardPlaintextMap] = useState<Record<string, string>>({});
   const [passwordModalGuard, setPasswordModalGuard] = useState<GuardAccount | null>(null);
   const [newPasswordVal, setNewPasswordVal] = useState('');
   const [isUpdatingPassword, setIsUpdatingPassword] = useState(false);
@@ -521,6 +522,7 @@ export default function SettingsTab() {
       const res = await saveGuardAccount(newAccount);
       if (!res.success) throw new Error(res.error || "Failed to save guard account");
 
+      setSessionGuardPlaintextMap(prev => ({ ...prev, [id]: guardPassword.trim() }));
       await loadGuards();
       setShowAddGuardModal(false);
       alert(`Success! Created ${guardType === 'guest' ? 'Temporary Guest Guard' : 'Permanent Guard'} account for ${newAccount.name}. Login ID: ${newAccount.loginId}`);
@@ -546,7 +548,10 @@ export default function SettingsTab() {
   };
 
   const handleCopyGuardCredentials = (guard: GuardAccount) => {
-    const text = `Attendance Manager - Guard Login Details\nName: ${guard.name}\nType: ${guard.type === 'guest' ? 'Guest / Temporary Guard' : 'Permanent Guard'}\nLogin ID: ${guard.loginId}\nPassword: ${guard.password}\nGate: ${guard.gate || 'Main Gate'}${guard.expiresAt ? `\nValid Until: ${new Date(guard.expiresAt).toLocaleDateString()}` : ''}`;
+    const visiblePass = sessionGuardPlaintextMap[guard.id] || guard.password;
+    const isHash = /^[0-9a-f]{64}$/i.test(visiblePass || '');
+    const passDisplay = visiblePass && !isHash ? visiblePass : '(Set by Admin — click Password to reset if needed)';
+    const text = `Attendance Manager - Guard Login Details\nName: ${guard.name}\nType: ${guard.type === 'guest' ? 'Guest / Temporary Guard' : 'Permanent Guard'}\nLogin ID: ${guard.loginId}\nPassword: ${passDisplay}\nGate: ${guard.gate || 'Main Gate'}${guard.expiresAt ? `\nValid Until: ${new Date(guard.expiresAt).toLocaleDateString()}` : ''}`;
     navigator.clipboard.writeText(text);
     setCopiedGuardId(guard.id);
     setTimeout(() => setCopiedGuardId(null), 2500);
@@ -564,6 +569,7 @@ export default function SettingsTab() {
       };
       const res = await saveGuardAccount(updated);
       if (!res.success) throw new Error(res.error || "Failed to update password");
+      setSessionGuardPlaintextMap(prev => ({ ...prev, [updated.id]: newPasswordVal.trim() }));
       await loadGuards();
       setPasswordModalGuard(null);
       setNewPasswordVal('');
@@ -1173,7 +1179,12 @@ export default function SettingsTab() {
                       <KeyRound size={12} className="text-gray-400 shrink-0" />
                       <span className="text-gray-400 text-[10px]">PASS:</span>
                       <span className="font-bold text-gray-800 text-[11px]">
-                        {isPasswordVisible ? guard.password : '••••••••'}
+                        {(() => {
+                          const rawPass = sessionGuardPlaintextMap[guard.id] || guard.password;
+                          const isPlainAvailable = rawPass && !/^[0-9a-f]{64}$/i.test(rawPass);
+                          if (!isPasswordVisible) return '••••••••';
+                          return isPlainAvailable ? rawPass : 'Encrypted (PIN Set)';
+                        })()}
                       </span>
                       <button
                         type="button"
@@ -1217,7 +1228,8 @@ export default function SettingsTab() {
                       type="button"
                       onClick={() => {
                         setPasswordModalGuard(guard);
-                        setNewPasswordVal(guard.password);
+                        const existingPlain = sessionGuardPlaintextMap[guard.id];
+                        setNewPasswordVal(existingPlain || '');
                       }}
                       className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold flex items-center space-x-1 transition-all"
                       title="Change Password"
